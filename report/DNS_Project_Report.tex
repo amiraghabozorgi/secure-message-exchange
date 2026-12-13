@@ -1,0 +1,496 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={Secure Message Exchange System Report},
+  pdfauthor={Amir Mohammad Aghabozorgi}
+}
+
+\definecolor{codegray}{RGB}{245,245,245}
+\definecolor{darkgreen}{RGB}{0,105,70}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codegray},
+  frame=single,
+  rulecolor=\color{black!25},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  keywordstyle=\color{blue!65!black}\bfseries,
+  commentstyle=\color{darkgreen},
+  stringstyle=\color{red!55!black}
+}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\xor}{\mathbin{\oplus}}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{0.8cm}
+
+\includegraphics[width=0.24\textwidth]{sharif-logo.png}
+
+\vspace{0.8cm}
+{\Large\bfseries Sharif University of Technology\par}
+\vspace{0.35cm}
+{\large Data \& Network Security Course\par}
+
+\vfill
+
+{\Huge\bfseries Design and Implementation of a Secure Message Exchange System\par}
+\vspace{0.55cm}
+{\Large RSA, PKI, Authenticated Diffie--Hellman, and a Feistel Cipher\par}
+
+\vfill
+
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{rl}
+\textbf{Student Name:} & Amir Mohammad Aghabozorgi \\
+\textbf{Student Number:} & 401100047 \\
+\end{tabular}
+
+\vfill
+
+{\large Project Report\par}
+\vspace{0.35cm}
+{\large July 4, 2026\par}
+
+\end{titlepage}
+
+\begin{abstract}
+Two users can recover the same message even when their protocol provides little protection against tampering. This report follows a Python simulation from certificate issuance through signed Diffie--Hellman to a four-round Feistel cipher. A worked example connects the byte representation to each round of encryption. Exhaustive enumeration of the key schedule shows that 65,536 master keys yield only 2,048 distinct round-key tuples. Tests also demonstrate that rearranging encrypted blocks can change the recovered text while preserving valid padding. These results separate functional correctness from the security properties a communication protocol would need.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Project Scope and System Architecture}
+
+User A wants to send a short ASCII message to user B. The exercise divides the task into three questions. How does a user associate a public key with a name? How can the two users derive the same number without sending it as a message? How can B reverse a sequence of keyed transformations and recover the original text, including any trailing zero bytes?
+
+The simulation assigns each question to a separate mechanism. A certification authority (CA) signs public keys. A and B use those keys to verify signed Diffie--Hellman (DH) values. A Feistel network encrypts the message under the resulting shared value. The RSA integer operations are also available for study, although no message block is encrypted with RSA.
+
+\subsection{Implementation Files}
+
+The console is a client of the Python package \code{crypto\_lab}. The package has no dependency on terminal input or output. A test can therefore run the same protocol as the console and inspect its state after each operation.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{p{0.32\textwidth}p{0.60\textwidth}}
+\toprule
+\textbf{File or directory} & \textbf{Responsibility} \\
+\midrule
+\code{secure\_crypto\_system.py} & Six menu options and a reproducible console example. \\
+\code{crypto\_lab/rsa.py} & Prime selection, modular arithmetic, XOR digest and textbook RSA operations. \\
+\code{crypto\_lab/pki.py} & Identities, certificate encoding, issuance and validation. \\
+\code{crypto\_lab/dh.py} & Signed public values, group checks and key agreement. \\
+\code{crypto\_lab/feistel.py} & Key schedule, round function, padding, text conversion and decimal input. \\
+\code{crypto\_lab/system.py} & Session state and the last ciphertext held for B. \\
+\code{tests/} & Arithmetic, block, protocol and console tests. \\
+\code{report/} & LaTeX source, university logo and compiled report. \\
+\bottomrule
+\end{tabular}
+\caption{Responsibilities of the implementation and supporting files.}
+\end{table}
+
+\subsection{Trust and Session State}
+
+The CA public key is trusted at initialization. The simulator knows the registered names and local public keys of both participants. All three roles share one process. A call to a Python function represents delivery, and the CA has no role in the message path. Process memory, the console and the random source are inside the trust boundary.
+
+The object \code{SecureCryptoSystem} begins without a session. Initialization issues and checks both certificates. A successful exchange then permits encryption and decryption. Starting another exchange discards both the old key and the stored ciphertext before the first check. If a check fails, neither can be reused by the menu. Reinitialization also discards the old participant objects.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{State} & \textbf{Available operation} & \textbf{State after success} \\
+\midrule
+New & Initialize keys and certificates & Certified \\
+Certified & Verify shares and agree on a key & Key established \\
+Key established & Encrypt a message & Ciphertext stored \\
+Ciphertext stored & Decrypt the stored blocks & Ciphertext stored \\
+Ciphertext stored & Establish another key & Key established \\
+\bottomrule
+\end{tabular}
+\caption{A typical session. Manual ciphertext entry is available as soon as a key exists.}
+\end{table}
+
+\newpage
+\section{Phase 1: RSA, PKI, and Certificates}
+
+\subsection{RSA Key Generation and Correctness}
+
+Trial division gives 31 primes in $[50,200]$. For each of the CA, A and B, the program samples two distinct primes $p,q$. Before choosing another pair it excludes factors used by earlier participants. This matters even in a classroom example. Distinct moduli can share a prime, in which case their greatest common divisor reveals that factor.
+
+For one participant the public key is $(n,e)$ and the private key is $(n,d)$, where
+\[
+  n=pq,\qquad \varphi(n)=(p-1)(q-1),\qquad
+  e=257,\qquad d\equiv e^{-1}\pmod{\varphi(n)}.
+\]
+The prime $257$ exceeds both $p-1$ and $q-1$, so it divides neither factor. The extended Euclidean algorithm finds coefficients $x,y$ with $257x+\varphi(n)y=1$. Reducing $x$ modulo $\varphi(n)$ gives $d$. Across all $\binom{31}{2}=465$ possible pairs, $3127\leq n\leq39203$.
+
+For an integer $0\leq m<n$ the public and private operations are
+\[
+  c=m^e\bmod n,\qquad m'=c^d\bmod n.
+\]
+To see why $m'=m$, consider either prime $r\in\{p,q\}$. If $r$ divides $m$, both values are zero modulo $r$. Otherwise Fermat's little theorem applies because $ed-1$ is a multiple of $r-1$. Thus $m^{ed}\equiv m\pmod r$ in both cases. The Chinese remainder theorem gives equality modulo $n$, including for representatives that share a factor with $n$.
+
+\subsection{XOR Digest and Signatures}
+
+For a byte sequence $D=(D_0,\ldots,D_{t-1})$, start at zero and compute
+\[
+ H(D)=\bigoplus_{j=0}^{t-1}D_j,\qquad
+ s=H(D)^d\bmod n,\qquad
+ \operatorname{verify}(D,s)\iff 0\le s<n\ \text{and}\ s^e\bmod n=H(D).
+\]
+The empty sequence has digest zero. The general helper accepts raw bytes, UTF-8 text or nonnegative integers in minimal big-endian form, with zero represented by a single zero byte. The protocol supplies explicit encodings for certificates and DH shares.
+
+Every digest fits below the smallest allowed modulus. The private operation signs the digest directly. The encoding and probabilistic padding of a standard signature scheme are absent \cite{rsa}.
+
+\subsection{Certificate Structure and Issuance}
+
+The signed bytes are the UTF-8 encoding of \code{user\_id|n|e}, with decimal integers and no spaces. Identifiers contain only ASCII letters and digits, so the separator cannot occur inside a name. The CA adds its signature as a fourth field. In the example, \code{A|9727|257} has digest $122$, and $21024^{257}\bmod 26549=122$.
+
+The verifier checks the expected identity, allowed modulus, exponent, coprimality with the CA modulus and signature. Before DH, it also compares the certified key with the local enrollment record. This extra comparison is possible because both endpoints are simulated locally. For B, the payload \code{B|30049|257} has digest $76$. Verification gives $13704^{257}\bmod 26549=76$. The two signatures use the same issuer key, whereas the next phase uses a different signing key for each user.
+
+The certificate format has no validity period, revocation data or chain of issuers \cite{pki}.
+
+\newpage
+\section{Phase 2: Authenticated Diffie--Hellman}
+
+\subsection{The Group Generated by 11}
+
+For this phase $p=65521$ is prime and $g=11$. The nonzero elements of the field form a group of order $p-1=65520$. It is important to distinguish this number from the order of the particular base. Set
+\[
+ m=32760=2^3\cdot3^2\cdot5\cdot7\cdot13.
+\]
+Modular exponentiation gives $g^m\bmod p=1$. The following checks rule out every proper divisor of $m$ as the order of $g$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+Prime divisor $q$ of $m$ & 2 & 3 & 5 & 7 & 13 \\
+\midrule
+$g^{m/q}\bmod p$ & 65520 & 16673 & 50520 & 39553 & 2145 \\
+\bottomrule
+\end{tabular}
+\caption{None of the five residues is one, so $g$ has order 32,760.}
+\end{table}
+
+Indeed, if the order were a proper divisor $d$ of $m$, some prime $q$ would divide $m/d$. Then $d$ would divide $m/q$, contradicting the corresponding entry in the table. The base therefore generates a subgroup of index two.
+
+\subsection{Signed Public Values}
+
+A and B check both certificates and require distinct names and coprime peer moduli. They draw private exponents $a,b$ independently from $\{2,\ldots,p-2\}$ and compute
+\[
+  X=g^a\bmod p,\qquad Y=g^b\bmod p.
+\]
+A share $V$ must satisfy $2\le V\le p-2$ and $V^m\bmod p=1$. The second condition places $V$ in the subgroup, since all $m$ elements generated by $g$ satisfy the equation and a degree-$m$ polynomial over a field has at most $m$ roots. This test still admits elements of smaller order.
+
+Each participant signs exactly two bytes. For example, $X=43931$ is encoded as \code{AB 9B} in hexadecimal. Its digest is $\code{AB}\xor\code{9B}=\code{30}$, or $48$ in decimal. The receiver verifies the signature with the corresponding certified key. A leading zero byte is retained when $V<256$.
+
+\subsection{Agreement and Degenerate Results}
+
+After both signature checks, the two computations satisfy
+\[
+  K_A=Y^a\bmod p=g^{ab}\bmod p=X^b\bmod p=K_B.
+\]
+The simulator compares both values and aborts on disagreement. It resamples local exponent pairs if a share or the common value is $1$ or $p-1$. For example, $a=90$ and $b=182$ yield nontrivial shares but $ab=m/2$ and hence $K_A=p-1$. The loop permits at most 64 attempts. A failed signature terminates the exchange immediately.
+
+The assignment maps the result to $K=K_A\bmod 2^{16}$. Since $K_A<p<2^{16}$, this leaves it unchanged. No entropy is added and no independent traffic keys are derived.
+
+A numerical example illustrates the distinction between an exponent and its public value. For $a=2$ and $b=3$ we obtain $X=121$ and $Y=1331$. Both calculations reduce to $11^6\bmod65521=1771561\bmod65521=2494$. This example uses a separate pair of exponents from the console demonstration.
+
+\newpage
+\section{Phase 3: Feistel Cipher and Padding}
+
+\subsection{Block and Round Structure}
+
+Write a 16-bit block as $L_0\,\|\,R_0$, with the high byte on the left. For $i=1,\ldots,4$ the forward round is
+\[
+ L_i=R_{i-1},\qquad R_i=L_{i-1}\xor F(R_{i-1},K_i).
+\]
+The ciphertext is $L_4\,\|\,R_4$, with no additional swap. Given the two output halves, the first equation immediately recovers $R_{i-1}$. Substituting it into the second equation gives
+\[
+ L_{i-1}=R_i\xor F(L_i,K_i),\qquad R_{i-1}=L_i.
+\]
+Applying this inverse for $i=4,3,2,1$ restores the input. The argument uses the self-inverse property of XOR. It imposes no invertibility requirement on $F$.
+
+\subsection{Round-Key Derivation}
+
+The key schedule numbers rounds from one. The mask retains the low eight bits.
+\[
+  K_i=\left[(K\gg i)\xor(K\gg(i+4))\right]\mathbin{\&}\texttt{0xFF}.
+\]
+A message uses the same four subkeys for every block. Both message functions expand the key once per call. The single-block functions expand it for each independent invocation.
+
+\subsection{Round Function}
+
+First compute $x=R\xor K_i$. Split $x$ into high and low nibbles, apply the same substitution $S$ to each and concatenate their four-bit outputs.
+\[
+ U=16S(\lfloor x/16\rfloor)+S(x\bmod16),\qquad F(R,K_i)=P(U).
+\]
+The substitution table uses decimal indices and outputs.
+\[
+\begin{array}{c|rrrrrrrrrrrrrrrr}
+\text{input} &0&1&2&3&4&5&6&7&8&9&10&11&12&13&14&15\\
+\hline
+\text{output}&12&5&6&11&9&0&10&13&3&14&15&8&4&7&1&2
+\end{array}
+\]
+For the permutation, position zero is the most significant bit. Output position $j$ copies input position $P[j]$ for $P=[0,4,2,6,1,5,3,7]$. For instance, the byte \code{47} in hexadecimal has bits $01000111$. Reading them in this order gives $00011101$, or \code{1D}.
+
+The composition of substitution and permutation depends only on the byte $x$. At module load time the implementation computes these 256 possible outputs using the table and bit rule above. During a round it indexes the result by $R\xor K_i$. The tests use a separate bit-string calculation to check every half-block and subkey pair.
+
+A message of $t$ blocks requires $4t$ round evaluations per direction. The round state occupies constant space. Returning the entire ciphertext as a tuple and reconstructing the padded plaintext both require space linear in $t$.
+
+For comparison, computing $F$ directly would repeat two substitutions and eight bit selections per round. The lookup eliminates this repeated work without changing the mapping. It has a data-dependent index, so the implementation should not be treated as constant-time.
+
+\newpage
+\subsection{Text Conversion and Padding}
+
+For $n$ ASCII bytes, append \code{80} in hexadecimal and then the fewest zero bytes needed for a multiple of two. This ISO/IEC 7816-4-style rule gives $t=\lfloor n/2\rfloor+1$ blocks, including one block for the empty message. Each adjacent pair $(u,v)$ becomes $256u+v$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{Input} & \textbf{Padded bytes (hex)} & \textbf{Plain blocks (hex)} \\
+\midrule
+Empty & \code{80 00} & \code{8000} \\
+\code{H} & \code{48 80} & \code{4880} \\
+\code{Hi} & \code{48 69 80 00} & \code{4869 8000} \\
+\code{HELLO B} & \code{48 45 4C 4C 4F 20 42 80} & \code{4845 4C4C 4F20 4280} \\
+\bottomrule
+\end{tabular}
+\caption{The marker occupies a new block whenever the input length is even.}
+\end{table}
+
+B reconstructs a nonempty sequence of complete blocks and searches only the final block for the marker followed by zeroes. A suffix \code{80 00} removes two bytes and a final \code{80} removes one. For example, \code{41 80 00 00} is invalid because the marker is outside the last block. Restricting the search prevents an extra all-zero block from being treated as padding. B then requires every remaining byte to be ASCII. A zero byte before the marker remains part of the message.
+
+\subsection{Worked Example: The First Block of HELLO B}
+
+The first block is \code{4845}. With $K=\code{D455}$, the first round computes $\code{45}\xor\code{88}=\code{CD}$. Substitution maps \code{C} to \code{4} and \code{D} to \code{7}. Permuting \code{47} yields \code{1D}, so the next right half is $\code{48}\xor\code{1D}=\code{55}$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{crrrrrrr}
+\toprule
+$i$ & $L_{i-1}\,\|\,R_{i-1}$ & $K_i$ & $x$ & $U$ & $F$ & $L_i$ & $R_i$ \\
+\midrule
+1 & \code{4845} & \code{88} & \code{CD} & \code{47} & \code{1D} & \code{45} & \code{55} \\
+2 & \code{4555} & \code{44} & \code{11} & \code{55} & \code{0F} & \code{55} & \code{4A} \\
+3 & \code{554A} & \code{22} & \code{68} & \code{A3} & \code{B1} & \code{4A} & \code{E4} \\
+4 & \code{4AE4} & \code{91} & \code{75} & \code{D0} & \code{8A} & \code{E4} & \code{C0} \\
+\bottomrule
+\end{tabular}
+\caption{Intermediate values for the first two characters. All data columns use hexadecimal.}
+\end{table}
+
+The final state \code{E4C0} corresponds to $228\cdot256+192=58560$, the first decimal entry displayed by the console. The next three blocks are independent of this state. Their ciphertexts are \code{53D7}, \code{AC53} and \code{8432}. The full decimal list is therefore
+\[
+ [58560,\ 21463,\ 44115,\ 33842].
+\]
+
+In the reverse direction, the last subkey gives $F(\code{E4},\code{91})=\code{8A}$. The recovered left half is $\code{C0}\xor\code{8A}=\code{4A}$ and the recovered right half is \code{E4}. This is precisely the state at the end of round three. Three further inverse steps recover \code{4845}.
+
+The final ciphertext block \code{8432} decrypts to \code{4280}. The high byte is ASCII \code{B} and the low byte is the marker. Removing that byte leaves seven bytes in the message. An implementation that always removed the last two bytes would silently lose the final character in this example.
+
+\newpage
+\section{Integrated Message-Exchange Protocol}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  >=Latex,
+  actor/.style={draw,rounded corners,minimum width=2.4cm,minimum height=0.8cm,fill=blue!7,font=\bfseries},
+  msg/.style={-{Latex[length=2.3mm]},thick},
+  note/.style={draw,rounded corners,fill=yellow!12,align=left,font=\small,inner sep=4pt},
+  lab/.style={font=\small,fill=white,inner sep=1.5pt}
+]
+  \node[actor] (A) at (0,0) {User A};
+  \node[actor] (CA) at (7,0) {CA};
+  \node[actor] (B) at (14,0) {User B};
+
+  \draw[dashed] (A.south) -- ++(0,-14.8);
+  \draw[dashed] (CA.south) -- ++(0,-14.8);
+  \draw[dashed] (B.south) -- ++(0,-14.8);
+
+  \node[note,anchor=east] at (-0.4,-1.65) {Generate RSA\\$(n_A,e_A),(n_A,d_A)$};
+  \node[note,anchor=west] at (14.4,-1.65) {Generate RSA\\$(n_B,e_B),(n_B,d_B)$};
+  \node[note] at (7,-0.95) {Generate CA RSA key pair};
+
+  \draw[msg] (0,-2.8) -- (7,-2.8) node[midway,lab] {\code{user\_id=A}, $(n_A,e_A)$};
+  \draw[msg] (7,-3.5) -- (0,-3.5) node[midway,lab] {$Cert_A$ signed by CA};
+  \draw[msg] (14,-4.2) -- (7,-4.2) node[midway,lab] {\code{user\_id=B}, $(n_B,e_B)$};
+  \draw[msg] (7,-4.9) -- (14,-4.9) node[midway,lab] {$Cert_B$ signed by CA};
+
+  \draw[msg] (0,-5.9) -- (14,-5.9) node[midway,lab] {$Cert_A$};
+  \draw[msg] (14,-6.6) -- (0,-6.6) node[midway,lab] {$Cert_B$};
+  \node[note,anchor=east] at (-0.4,-7.0) {Verify $Cert_B$\\with CA public key};
+  \node[note,anchor=west] at (14.4,-7.0) {Verify $Cert_A$\\with CA public key};
+
+  \node[note,anchor=east] at (-0.4,-8.2) {Choose $a$ and sign $X$\\$X=g^a\bmod p$};
+  \node[note,anchor=west] at (14.4,-8.2) {Choose $b$ and sign $Y$\\$Y=g^b\bmod p$};
+
+  \draw[msg] (0,-9.4) -- (14,-9.4) node[midway,lab] {$X,\,Sig_A(X)$};
+  \draw[msg] (14,-10.1) -- (0,-10.1) node[midway,lab] {$Y,\,Sig_B(Y)$};
+
+  \node[note,anchor=east] at (-0.4,-10.9) {Verify $Sig_B(Y)$\\compute $K=Y^a\bmod p$};
+  \node[note,anchor=west] at (14.4,-10.9) {Verify $Sig_A(X)$\\compute $K=X^b\bmod p$};
+
+  \node[note,anchor=east] at (-0.4,-12.2) {Pad and encrypt\\under subkeys $K_i$};
+  \draw[msg] (0,-13.0) -- (14,-13.0) node[midway,lab] {ciphertext blocks $[C_1,\ldots,C_t]$};
+  \node[note,anchor=west] at (14.4,-13.8) {Invert the rounds\\and remove padding};
+\end{tikzpicture}%
+}
+\caption{Sequence of certificate issuance, authenticated DH, and message transfer.}
+\end{figure}
+
+The arrows represent data passed between roles. Both users check the CA signatures before accepting signed shares. The equality check on the two secrets takes place inside the simulator. There is no message carrying the shared key from A to B.
+
+\section{User Interface and Error Handling}
+
+Run the following command at the repository root.
+\begin{lstlisting}[language=bash]
+python secure_crypto_system.py
+\end{lstlisting}
+Select \code{1} to initialize, \code{2} to establish a key, \code{3} to enter a message and \code{4} to decrypt. Press Enter at the ciphertext prompt to reuse the current stored blocks. Option \code{5} shows public keys, certificate checks, the teaching session key and the last ciphertext. Option \code{6} exits.
+
+Manual ciphertext input accepts one to five ASCII digits per field, separated by commas, with optional surrounding whitespace. Each integer must be in $[0,65535]$. The menu reports errors and accepts another choice. Entering an invalid demo argument instead produces a command-line error. The console quotes recovered text so that control bytes remain visible.
+
+\newpage
+\section{Security Analysis}
+
+\subsection{What the Certificate and Signature Checks Establish}
+
+A successful verification establishes equality of two one-byte values under the configured RSA operation. It can detect an unexpected identity, a malformed representative or a digest mismatch. It cannot provide strong evidence of who signed a particular byte sequence.
+
+For any bytes $u,v$ and any sequence $D$, the XOR digest satisfies
+\[
+  H(u\,\|\,v)=H(v\,\|\,u),\qquad H(D\,\|\,u\,\|\,u)=H(D).
+\]
+In the test suite, the signature on \code{AB} also verifies for \code{BA}. Both have digest $3$. There are only 256 digest values, so increasing the RSA modulus alone would leave this ambiguity intact. An ideal $b$-bit hash has a generic collision scale of about $2^{b/2}$. The usual 160-bit estimate for an 80-bit collision target assumes ideal behavior, which XOR does not have.
+
+The prime range also leaves only 465 possible RSA moduli. Disjoint factors within one initialization prevent accidental sharing among the three participants, but do little to hide the factors. The program uses deterministic textbook signatures without an encoding such as RSA-PSS \cite{rsa}. It makes no claim of timing resistance, separate private-key storage or secure memory erasure.
+
+\subsection{Group Size and Session Binding}
+
+Signing the two-byte share leaves both identities, the other share and any session identifier outside the signed bytes. These signatures alone give no freshness guarantee. Comparing the two computed secrets is possible in one address space and does not implement network key confirmation.
+
+The field size overstates how many values can occur. Even within the subgroup, the reference run has $X$ of order 8190, $Y$ of order 260 and a shared value of order only 65. The tests verify each order by modular exponentiation. The subgroup check excludes outsiders while allowing proper subgroups. The two-byte mask is also no substitute for a key derivation function \cite{hkdf}.
+
+\subsection{How Much of the Master Key Reaches the Cipher?}
+
+Let $k_0$ denote the least significant bit of $K$. Write $w_j=k_j\xor k_{j+4}$ for $1\le j\le11$. Reading each subkey from its least significant end, its bits are
+\[
+  K_i[t]=w_{i+t},\qquad i=1,\ldots,4,\quad t=0,\ldots,7.
+\]
+Thus four overlapping windows reveal exactly the eleven bits $w_1,\ldots,w_{11}$. For any chosen values of those bits, freely choose $k_0$ and $k_{12},\ldots,k_{15}$. Then recover $k_j=w_j\xor k_{j+4}$ for $j=11,10,\ldots,1$. This gives exactly $2^5=32$ master keys per schedule and $2^{11}=2048$ distinct schedules over the entire 16-bit input domain.
+
+For instance, \code{0000}, \code{0001} and \code{FFFF} all produce four zero subkeys. Equal schedules imply identical encryption for every block. The count is an upper bound on distinct block permutations. It makes no assumption that the DH step samples schedules uniformly or that different schedules always give different permutations.
+
+\newpage
+\subsection{Message Integrity and Practical Implications}
+
+For a fixed key the cipher is a permutation. Consequently two distinct input blocks cannot collide under that key. The visible pattern comes from equal plaintext blocks, which always produce equal ciphertext blocks. A birthday estimate would concern repetitions among random inputs, while ordinary text can repeat immediately.
+
+The test message \code{ABCDAB} has four blocks after padding. Its first and third ciphertext blocks are equal. Swapping the first two ciphertext blocks gives \code{CDABAB} after decryption. The final padding block still verifies. Neither a valid marker nor successful ASCII decoding authenticates the order or contents of a message.
+
+A deployed application should use a maintained implementation of an established protocol such as TLS 1.3 \cite{tls}. Its authenticated handshake binds a transcript, its key schedule derives separate secrets, and its record layer uses authenticated encryption. None of those guarantees follows from passing the following functional tests.
+
+\section{Testing and Results}
+
+\subsection{Functional and Exhaustive Tests}
+
+The complete suite runs from the repository root with the Python standard library.
+\begin{lstlisting}[language=bash]
+python -m unittest discover -s tests -v
+\end{lstlisting}
+All 40 tests passed under CPython 3.12.16 and 3.13.5. Counts in the table are per run. A single test method can exercise many inputs.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{p{0.25\textwidth}p{0.54\textwidth}l}
+\toprule
+\textbf{Component} & \textbf{Inputs or assertion} & \textbf{Result} \\
+\midrule
+RSA arithmetic & All 465 prime pairs, all 256 one-byte digest values per pair and five integer representatives per pair. & Passed \\
+Key generation & 50 seeded key pairs with six integer round trips and a signature check each. & Passed \\
+Certificates and DH & Wrong identities, stale keys, invalid signatures, subgroup checks and bounded retries. & Passed \\
+A-to-B exchange & 100 seeds with six texts each, including empty input, zero bytes and all 128 ASCII codes. & Passed \\
+Round function & Independent bit-string evaluation for all 65,536 half-block and subkey pairs. & Passed \\
+Key schedule & All 65,536 master keys, with exactly 32 occurrences of each of 2,048 schedules. & Passed \\
+Block inversion & All 65,536 plaintexts under seven master keys, giving 458,752 inverse checks. & Passed \\
+Framing and console & Padding boundaries, invalid fields, menu order, demo output, session resets and end of input. & Passed \\
+\bottomrule
+\end{tabular}
+\caption{Observed results for the arithmetic, protocol, cipher and console tests.}
+\end{table}
+
+The block test checks $D_K(E_K(B))=B$ on the entire block domain for master keys \code{0000}, \code{0001}, \code{1234}, \code{D455}, \code{FFFF}, \code{8000} and \code{BEEF} in hexadecimal. They cover five distinct schedules. An inverse check alone can miss two compensating errors. The independent bit permutation, fixed four-round trace and expected ciphertext also check the ordering of bits and halves.
+
+\newpage
+\subsection{Complete Console Scenario}
+
+The demo fixes the random stream to reproduce the worked example. Ordinary menu sessions use \code{secrets.SystemRandom}.
+\begin{lstlisting}[language=bash]
+python secure_crypto_system.py --demo --seed 20260704 --message "HELLO B"
+\end{lstlisting}
+The following output was captured from that command.
+\begin{lstlisting}
+Deterministic teaching example. Do not use for secrets.
+Seed: 20260704
+Message: 'HELLO B'
+CA public key: (26549, 257)
+Verified: Certificate(user_id='A', n=9727, e=257, signature_ca=21024)
+Verified: Certificate(user_id='B', n=30049, e=257, signature_ca=13704)
+A: X = 43931, signature = 3879
+B: Y = 10213, signature = 15564
+Shared demo key: 54357 (0xD455)
+Ciphertext blocks: [58560, 21463, 44115, 33842]
+Recovered: 'HELLO B'
+Round-trip success: True
+\end{lstlisting}
+
+The public checks for the two shares yield $3879^{257}\bmod9727=48$ and $15564^{257}\bmod30049=194$. These match the XOR digests of \code{AB 9B} and \code{27 E5}. The recovered string agrees with the input, including the space before the last character.
+
+The repeated runs on the two tested interpreters produced identical output. A seed is a convenience for comparing the values above. Python's sampling implementation can vary between versions, so the example specifies both the stream seed and the tested runtimes.
+
+The menu provides a separate integration check without a fixed seed. After initialization and agreement, enter \code{Hi}, select decryption and leave its input empty. The ciphertext depends on the session. The invariant is that B displays \code{'Hi'} and the status screen still holds two ciphertext blocks. Establishing another key clears those blocks.
+
+\section{Conclusion}
+
+The simulation connects certificate verification, key agreement and reversible block processing in one reproducible example. The key schedule analysis shows exactly where five bits of choice disappear. The block-reordering test shows why recovering well-formed text gives no assurance of integrity. These two observations explain how the functional tests can pass even though the design offers inadequate protection for private communication.
+
+\begin{thebibliography}{9}
+\bibitem{rsa} K. Moriarty et al. \emph{PKCS \#1: RSA Cryptography Specifications Version 2.2}. \href{https://www.rfc-editor.org/rfc/rfc8017.html}{RFC 8017}, Sections 5 and 8, 2016.
+\bibitem{pki} D. Cooper et al. \emph{Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile}. \href{https://www.rfc-editor.org/rfc/rfc5280.html}{RFC 5280}, Sections 4 and 6, 2008.
+\bibitem{hkdf} H. Krawczyk and P. Eronen. \emph{HMAC-based Extract-and-Expand Key Derivation Function (HKDF)}. \href{https://www.rfc-editor.org/rfc/rfc5869.html}{RFC 5869}, Section 2, 2010.
+\bibitem{tls} E. Rescorla. \emph{The Transport Layer Security (TLS) Protocol Version 1.3}. \href{https://www.rfc-editor.org/rfc/rfc8446.html}{RFC 8446}, Sections 4, 5 and 7, 2018.
+\end{thebibliography}
+
+\end{document}
