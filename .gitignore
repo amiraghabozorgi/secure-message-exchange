@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.coverage
+.pytest_cache/
+
+# Report build products (the PDF is tracked)
+/report/build/
+*.aux
+*.log
+*.toc
+*.out
+*.fdb_latexmk
+*.fls
+*.synctex.gz
+
+# Editors and desktop metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
